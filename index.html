@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>2FA Authenticator</title>
+    <link rel="icon" type="image/x-icon" href="key.png">
+
+    <!-- Bootstrap 5 CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+    <!-- Bootstrap Icons -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css">
+    <style>
+        body {
+            background-color: #303842;
+            min-height: 100vh;
+        }
+        .main-content {
+            max-width: 800px;
+        }
+        .code-display {
+            background-color: #e9ecef;
+            border-radius: 0.375rem;
+            padding: 1.5rem;
+            text-align: center;
+            position: relative;
+        }
+        .code-display .code-value {
+            font-family: 'Courier New', Courier, monospace;
+            font-size: 2.5rem;
+            font-weight: bold;
+            letter-spacing: 0.2rem;
+            color: #0d6efd;
+        }
+        .code-display .placeholder-text {
+            font-size: 1.2rem;
+            color: #6c757d;
+        }
+        .copy-btn {
+            transition: background-color 0.2s ease-in-out, color 0.2s ease-in-out;
+        }
+
+        /* Countdown ring */
+        .countdown-wrapper {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            margin-top: 0.75rem;
+        }
+        .countdown-ring {
+            width: 48px;
+            height: 48px;
+            position: relative;
+        }
+        .countdown-ring svg {
+            transform: rotate(-90deg);
+        }
+        .countdown-ring .bg-circle {
+            fill: none;
+            stroke: #dee2e6;
+            stroke-width: 4;
+        }
+        .countdown-ring .fg-circle {
+            fill: none;
+            stroke: #0d6efd;
+            stroke-width: 4;
+            stroke-linecap: round;
+            transition: stroke-dashoffset 0.3s linear, stroke 0.3s;
+        }
+        .countdown-ring .fg-circle.warn {
+            stroke: #dc3545;
+        }
+        .countdown-text {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.85rem;
+            font-weight: 600;
+            color: #495057;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container-fluid p-4 p-md-5 bg-dark text-white text-center">
+    <h1>2FA Code Generator</h1>
+</div>
+
+<div class="container mt-4 mt-md-5 main-content">
+    <div class="card shadow-sm">
+        <div class="card-body p-4">
+
+            <div class="alert alert-warning d-flex align-items-center" role="alert">
+                <i class="bi bi-exclamation-triangle-fill me-3"></i>
+                <div>
+                    <strong>Important:</strong> Your secret key never leaves this browser. All code generation happens locally on your device.
+                </div>
+            </div>
+
+            <div class="row g-4 align-items-center">
+                <div class="col-lg-6">
+                    <div class="form-floating">
+                        <input type="password" class="form-control" id="s_key" placeholder="Enter your secret key" required>
+                        <label for="s_key">Your Secret Key</label>
+                    </div>
+                    <button type="button" class="btn btn-primary w-100 mt-3" id="generate-btn" onclick="handleGenerate()">Generate Code</button>
+                </div>
+
+                <div class="col-lg-6">
+                    <div class="code-display" id="code-display">
+                        <div class="placeholder-text" id="placeholder-text">Your code will appear here</div>
+                        <div class="code-value d-none" id="generated-code"></div>
+                        <div class="d-none" id="code-actions">
+                            <button class="btn btn-outline-secondary mt-3 copy-btn" id="copy-btn" onclick="copyToClipboard()">
+                                <i class="bi bi-clipboard"></i> Copy
+                            </button>
+                            <div class="countdown-wrapper">
+                                <div class="countdown-ring">
+                                    <svg width="48" height="48" viewBox="0 0 48 48">
+                                        <circle class="bg-circle" cx="24" cy="24" r="20"/>
+                                        <circle class="fg-circle" id="countdown-circle" cx="24" cy="24" r="20"/>
+                                    </svg>
+                                    <span class="countdown-text" id="countdown-text">30</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="placeholder-text text-danger d-none" id="error-text"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+// ── Base32 Decoder ──────────────────────────────────────────
+const BASE32_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+function base32Decode(input) {
+    input = input.replace(/[\s=-]+/g, '').toUpperCase();
+    const lookup = {};
+    for (let i = 0; i < BASE32_CHARS.length; i++) lookup[BASE32_CHARS[i]] = i;
+
+    let bits = 0, value = 0;
+    const output = [];
+    for (const c of input) {
+        if (!(c in lookup)) throw new Error('Invalid base32 character: ' + c);
+        value = (value << 5) | lookup[c];
+        bits += 5;
+        if (bits >= 8) {
+            bits -= 8;
+            output.push((value >>> bits) & 0xff);
+        }
+    }
+    return new Uint8Array(output);
+}
+
+// ── TOTP Generation (RFC 6238) ──────────────────────────────
+async function generateTOTP(secretBase32, period = 30, digits = 6) {
+    // 1. Decode the base32 secret
+    const keyBytes = base32Decode(secretBase32);
+
+    // 2. Import the key for HMAC-SHA1
+    const cryptoKey = await crypto.subtle.importKey(
+        'raw', keyBytes, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']
+    );
+
+    // 3. Get the current time counter
+    const epoch = Math.floor(Date.now() / 1000);
+    const counter = Math.floor(epoch / period);
+
+    // 4. Convert counter to 8-byte big-endian buffer
+    const counterBytes = new ArrayBuffer(8);
+    const view = new DataView(counterBytes);
+    // JS bitwise ops are 32-bit, so we split into high/low
+    view.setUint32(0, Math.floor(counter / 0x100000000), false);
+    view.setUint32(4, counter & 0xffffffff, false);
+
+    // 5. HMAC-SHA1
+    const hmacResult = await crypto.subtle.sign('HMAC', cryptoKey, counterBytes);
+    const hmac = new Uint8Array(hmacResult);
+
+    // 6. Dynamic truncation
+    const offset = hmac[hmac.length - 1] & 0x0f;
+    const binary =
+        ((hmac[offset] & 0x7f) << 24) |
+        ((hmac[offset + 1] & 0xff) << 16) |
+        ((hmac[offset + 2] & 0xff) << 8) |
+        (hmac[offset + 3] & 0xff);
+
+    // 7. Compute OTP
+    const otp = binary % Math.pow(10, digits);
+    return otp.toString().padStart(digits, '0');
+}
+
+// ── UI Logic ────────────────────────────────────────────────
+let currentSecret = '';
+let timerInterval = null;
+
+const PERIOD = 30;
+const CIRCUMFERENCE = 2 * Math.PI * 20; // r=20
+
+function getSecondsRemaining() {
+    return PERIOD - (Math.floor(Date.now() / 1000) % PERIOD);
+}
+
+async function generateAndDisplay() {
+    try {
+        const code = await generateTOTP(currentSecret);
+        const formatted = code.slice(0, 3) + ' ' + code.slice(3);
+
+        document.getElementById('generated-code').textContent = formatted;
+        document.getElementById('generated-code').classList.remove('d-none');
+        document.getElementById('code-actions').classList.remove('d-none');
+        document.getElementById('placeholder-text').classList.add('d-none');
+        document.getElementById('error-text').classList.add('d-none');
+    } catch (e) {
+        showError('Invalid secret key provided.');
+    }
+}
+
+function showError(msg) {
+    document.getElementById('generated-code').classList.add('d-none');
+    document.getElementById('code-actions').classList.add('d-none');
+    document.getElementById('placeholder-text').classList.add('d-none');
+    document.getElementById('error-text').textContent = msg;
+    document.getElementById('error-text').classList.remove('d-none');
+    stopTimer();
+}
+
+function updateCountdown() {
+    const remaining = getSecondsRemaining();
+    const circle = document.getElementById('countdown-circle');
+    const text = document.getElementById('countdown-text');
+
+    text.textContent = remaining;
+
+    const dashoffset = CIRCUMFERENCE * (1 - remaining / PERIOD);
+    circle.style.strokeDasharray = CIRCUMFERENCE;
+    circle.style.strokeDashoffset = dashoffset;
+
+    // Warn when ≤ 5 seconds
+    if (remaining <= 5) {
+        circle.classList.add('warn');
+    } else {
+        circle.classList.remove('warn');
+    }
+
+    // When the period rolls over, regenerate the code
+    if (remaining === PERIOD) {
+        generateAndDisplay();
+    }
+}
+
+function startTimer() {
+    stopTimer();
+    updateCountdown();
+    timerInterval = setInterval(updateCountdown, 500);
+}
+
+function stopTimer() {
+    if (timerInterval) {
+        clearInterval(timerInterval);
+        timerInterval = null;
+    }
+}
+
+async function handleGenerate() {
+    const input = document.getElementById('s_key').value.trim();
+    if (!input) {
+        showError('Please enter a secret key.');
+        return;
+    }
+    currentSecret = input.replace(/\s+/g, '');
+    await generateAndDisplay();
+    startTimer();
+}
+
+function copyToClipboard() {
+    const codeElement = document.getElementById('generated-code');
+    if (!codeElement) return;
+
+    const textToCopy = codeElement.innerText.replace(/\s+/g, '');
+
+    navigator.clipboard.writeText(textToCopy).then(() => {
+        const copyButton = document.getElementById('copy-btn');
+        const originalText = copyButton.innerHTML;
+
+        copyButton.innerHTML = '<i class="bi bi-check-lg"></i> Copied!';
+        copyButton.classList.remove('btn-outline-secondary');
+        copyButton.classList.add('btn-success');
+
+        setTimeout(() => {
+            copyButton.innerHTML = originalText;
+            copyButton.classList.remove('btn-success');
+            copyButton.classList.add('btn-outline-secondary');
+        }, 2000);
+    }).catch(err => {
+        console.error('Failed to copy text: ', err);
+        alert('Failed to copy code to clipboard.');
+    });
+}
+
+// Allow Enter key to generate
+document.addEventListener('DOMContentLoaded', () => {
+    const input = document.getElementById('s_key');
+    input.focus();
+    input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            handleGenerate();
+        }
+    });
+});
+</script>
+
+</body>
+</html>
