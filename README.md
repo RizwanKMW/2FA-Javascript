@@ -11,7 +11,7 @@ A lightweight, **client-side** TOTP (Time-Based One-Time Password) generator tha
 - **One-Click Copy** — Copy generated codes to your clipboard instantly.
 - **Privacy First** — Your secret key never leaves the browser. All computation is 100% client-side.
 - **Mobile Friendly** — Responsive design built with Bootstrap 5.
-
+![2FA demo](screenshoot.jpg)
 ## 🚀 Getting Started
 
 ### Option 1: Open Directly
